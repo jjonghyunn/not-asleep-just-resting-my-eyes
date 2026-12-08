@@ -1,5 +1,7 @@
 # keep_awake.py
 # 2026-12-08  Jonghyun Park w/ Claude
+# updated: 2026-12-08 — 지글을 매 주기 1px 씩 방향 교대 이동으로 변경(제자리 +1/-1 동시전송은
+#   커서가 안 움직이는 것처럼 보여 동작 확인이 어려웠음). 커서는 제자리 근처 유지, 입력은 확실히 발생.
 # v1.0 (2026-12-08): keep_awake.cs 와 같은 동작을 Python ctypes 로 — 새 exe 실행이 막힌 PC 용.
 #   SetThreadExecutionState 절전 금지 + 10초마다 1px 마우스 지글(기본 켜짐). 표준 라이브러리만 사용.
 #   옵션: --stop / --no-jiggle / --no-display / --interval N / --until HH:MM / --help
@@ -132,17 +134,15 @@ def parse_args(argv):
     return (stop, jiggle, display, interval, until)
 
 
-def jiggle_once(user32):
-    # 1px 오른쪽 → 1px 왼쪽을 한 번의 SendInput 으로 — 커서는 제자리, 입력 이벤트만 발생
-    inputs = (INPUT * 2)()
+def jiggle_once(user32, dx):
+    # 커서를 dx 픽셀만 상대 이동. 다음 주기에 반대 방향으로 되돌려 제자리 근처(±1px)를 유지.
+    # 한 번에 되돌리지 않고 주기마다 실제로 이동하므로 눈에 보이고 입력 이벤트도 확실히 잡힌다.
+    inputs = (INPUT * 1)()
     inputs[0].type = INPUT_MOUSE
-    inputs[0].u.mi.dx = JIGGLE_DELTA_PX
+    inputs[0].u.mi.dx = dx
     inputs[0].u.mi.dwFlags = MOUSEEVENTF_MOVE
-    inputs[1].type = INPUT_MOUSE
-    inputs[1].u.mi.dx = -JIGGLE_DELTA_PX
-    inputs[1].u.mi.dwFlags = MOUSEEVENTF_MOVE
     # 관리자 권한 창·보안 데스크톱이 앞에 있으면 0 을 반환할 수 있음 — 다음 주기에 다시 시도하므로 무시
-    user32.SendInput(2, inputs, ctypes.sizeof(INPUT))
+    user32.SendInput(1, inputs, ctypes.sizeof(INPUT))
 
 
 def main(argv):
@@ -198,6 +198,7 @@ def main(argv):
 
     # ─── 대기 루프: stop 신호 / until 도달 / 지글 주기 ───
     reason = ""
+    jiggle_dir = 1
     while True:
         wait_ms = interval * 1000 if jiggle else INFINITE
         if until is not None:
@@ -211,7 +212,8 @@ def main(argv):
             reason = "stop 신호 수신"
             break
         if jiggle:
-            jiggle_once(user32)
+            jiggle_once(user32, JIGGLE_DELTA_PX * jiggle_dir)
+            jiggle_dir = -jiggle_dir
 
     kernel32.SetThreadExecutionState(ES_CONTINUOUS)   # 요청 해제 (종료 시 자동이지만 명시)
     log("exit: " + reason)
