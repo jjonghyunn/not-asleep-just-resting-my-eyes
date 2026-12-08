@@ -1,9 +1,9 @@
 # keep_awake.py
 # 2026-12-08  Jonghyun Park w/ Claude
-# updated: 2026-12-08 — 지글을 매 주기 1px 씩 방향 교대 이동으로 변경(제자리 +1/-1 동시전송은
-#   커서가 안 움직이는 것처럼 보여 동작 확인이 어려웠음). 커서는 제자리 근처 유지, 입력은 확실히 발생.
+# updated: 2026-12-08 — 지글을 절대 좌표 이동으로 변경(상대 이동은 포인터 속도/가속에 곱해져
+#   지정 픽셀보다 덜 움직였음). 매 주기 방향 교대로 ±JIGGLE_DELTA_PX 유지. 기본값 5초·2px 로 조정.
 # v1.0 (2026-12-08): keep_awake.cs 와 같은 동작을 Python ctypes 로 — 새 exe 실행이 막힌 PC 용.
-#   SetThreadExecutionState 절전 금지 + 10초마다 1px 마우스 지글(기본 켜짐). 표준 라이브러리만 사용.
+#   SetThreadExecutionState 절전 금지 + 5초마다 2px 마우스 지글(기본 켜짐). 표준 라이브러리만 사용.
 #   옵션: --stop / --no-jiggle / --no-display / --interval N / --until HH:MM / --help
 #
 # 실행: pythonw.exe keep_awake.py [옵션]   (pythonw = 콘솔 창 없음. python.exe 로 돌리면 창이 떠 있음)
@@ -16,8 +16,8 @@ import os
 import sys
 
 # ════ 사용자가 바꿔야 하는 부분 ════
-DEFAULT_JIGGLE_INTERVAL_SEC = 10     # 마우스 지글 간격(초). --interval N 으로 덮어씀
-JIGGLE_DELTA_PX = 1                  # 이동 픽셀. +dx 직후 -dx 로 복귀 → 커서 위치는 그대로
+DEFAULT_JIGGLE_INTERVAL_SEC = 5      # 마우스 지글 간격(초). --interval N 으로 덮어씀
+JIGGLE_DELTA_PX = 2                  # 이동 픽셀(절대좌표라 정확히 이 값만큼). 매 주기 방향 교대
 LOG_ENABLED = True                   # 스크립트 옆 keep_awake.log 에 시작/종료만 기록
 
 # ════ 내부 사용 ════
@@ -27,6 +27,12 @@ ES_DISPLAY_REQUIRED = 0x00000002
 
 INPUT_MOUSE = 0
 MOUSEEVENTF_MOVE = 0x0001
+MOUSEEVENTF_ABSOLUTE = 0x8000
+MOUSEEVENTF_VIRTUALDESK = 0x4000
+SM_XVIRTUALSCREEN = 76
+SM_YVIRTUALSCREEN = 77
+SM_CXVIRTUALSCREEN = 78
+SM_CYVIRTUALSCREEN = 79
 
 MB_ICONINFORMATION = 0x40
 MB_ICONERROR = 0x10
@@ -135,12 +141,26 @@ def parse_args(argv):
 
 
 def jiggle_once(user32, dx):
-    # 커서를 dx 픽셀만 상대 이동. 다음 주기에 반대 방향으로 되돌려 제자리 근처(±1px)를 유지.
-    # 한 번에 되돌리지 않고 주기마다 실제로 이동하므로 눈에 보이고 입력 이벤트도 확실히 잡힌다.
+    # 절대 좌표 이동 — 포인터 속도/가속 설정에 영향받지 않아 화면에서 정확히 dx 픽셀 움직인다.
+    # 주입 입력이라 유휴 타이머도 리셋된다. 다음 주기엔 반대 방향(-dx)이라 ±dx 범위를 유지.
+    pt = wt.POINT()
+    if not user32.GetCursorPos(ctypes.byref(pt)):
+        return
+    vx = user32.GetSystemMetrics(SM_XVIRTUALSCREEN)
+    vy = user32.GetSystemMetrics(SM_YVIRTUALSCREEN)
+    vw = user32.GetSystemMetrics(SM_CXVIRTUALSCREEN)
+    vh = user32.GetSystemMetrics(SM_CYVIRTUALSCREEN)
+    if vw <= 1 or vh <= 1:
+        return
+    tx = min(max(pt.x + dx, vx), vx + vw - 1)   # 화면 밖으로 안 나가게 클램프
+    ty = pt.y
+    nx = (tx - vx) * 65535 // (vw - 1)
+    ny = (ty - vy) * 65535 // (vh - 1)
     inputs = (INPUT * 1)()
     inputs[0].type = INPUT_MOUSE
-    inputs[0].u.mi.dx = dx
-    inputs[0].u.mi.dwFlags = MOUSEEVENTF_MOVE
+    inputs[0].u.mi.dx = nx
+    inputs[0].u.mi.dy = ny
+    inputs[0].u.mi.dwFlags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK
     # 관리자 권한 창·보안 데스크톱이 앞에 있으면 0 을 반환할 수 있음 — 다음 주기에 다시 시도하므로 무시
     user32.SendInput(1, inputs, ctypes.sizeof(INPUT))
 
@@ -163,6 +183,10 @@ def main(argv):
     kernel32.WaitForSingleObject.restype = wt.DWORD
     user32.SendInput.argtypes = [wt.UINT, ctypes.POINTER(INPUT), ctypes.c_int]
     user32.SendInput.restype = wt.UINT
+    user32.GetCursorPos.argtypes = [ctypes.POINTER(wt.POINT)]
+    user32.GetCursorPos.restype = wt.BOOL
+    user32.GetSystemMetrics.argtypes = [ctypes.c_int]
+    user32.GetSystemMetrics.restype = ctypes.c_int
 
     # ─── --stop: 실행 중인 인스턴스에 종료 신호 ───
     stop_event = kernel32.CreateEventW(None, True, False, STOP_EVENT_NAME)   # manual reset, 초기 non-signaled
